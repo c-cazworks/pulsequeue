@@ -29,6 +29,10 @@ worker:
 simulator:
   enabled: true
   allowSwitching: true # false makes PUT /api/scenario return 403
+
+# Operator sign-in for the scenario buttons (app/auth.py). Without a password, switching is off.
+console:
+  existingSecret: "" # Kubernetes Secret with a `password` key (12+ characters)
   resources:
     requests: { cpu: 25m, memory: 64Mi }
     limits: { memory: 128Mi }

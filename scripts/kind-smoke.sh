@@ -29,6 +29,9 @@ kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 if ! kubectl -n "$NS" get secret postgres >/dev/null 2>&1; then
   kubectl -n "$NS" create secret generic postgres --from-literal=password="$(head -c 18 /dev/urandom | base64)"
 fi
+if ! kubectl -n "$NS" get secret console >/dev/null 2>&1; then
+  kubectl -n "$NS" create secret generic console --from-literal=password="$(head -c 18 /dev/urandom | base64)"
+fi
 kubectl -n "$NS" apply -f deploy/kind/postgres.yaml
 kubectl -n "$NS" rollout status deploy/postgres --timeout=120s
 # Postgres is already running, so enforcing now only checks the chart's own pods.
@@ -40,15 +43,29 @@ helm upgrade --install pulsequeue deploy/helm -n "$NS" -f deploy/helm/values-kin
 # Through nginx -> API -> Postgres -> worker, from inside the cluster.
 # Helm --wait covered the simulator pod; the summary check below covers its traffic.
 kubectl -n "$NS" exec -i deploy/pulsequeue-api -- python - <<'PY'
-import json, time, urllib.request
+import json, os, time, urllib.error, urllib.request
 
 BASE = "http://pulsequeue-web"
+cookie = None
 
 def call(path, body=None, method=None):
+    global cookie
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
     data = json.dumps(body).encode() if body else None
-    req = urllib.request.Request(BASE + path, data, {"Content-Type": "application/json"}, method=method)
+    req = urllib.request.Request(BASE + path, data, headers, method=method)
     with urllib.request.urlopen(req, timeout=10) as res:
+        if res.headers.get("Set-Cookie"):
+            cookie = res.headers["Set-Cookie"].split(";", 1)[0]
         return json.load(res)
+
+def status_of(path, body, method):
+    try:
+        call(path, body, method)
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    return 200
 
 event_id = call("/api/events", {"event_type": "payment.authorized", "payload": {"id": "pay_smoke"}})["id"]
 for _ in range(30):
@@ -60,11 +77,16 @@ for _ in range(30):
 else:
     raise SystemExit(f"event never processed: {event}")
 
-# The console's controls: switch the scenario and see it in the summary, then switch back.
+# The console's controls: refused signed out; signed in, switch and see it in the summary.
+assert status_of("/api/scenario", {"profile": "recover"}, "PUT") == 401
+assert status_of("/api/session", {"password": "wrong-password"}, "POST") == 401
+assert call("/api/session", {"password": os.environ["CONSOLE_PASSWORD"]}, "POST")["signed_in"]
 assert call("/api/scenario", {"profile": "recover"}, "PUT")["profile"] == "recover"
 summary = call("/api/summary")
 assert summary["scenario"]["profile"] in ("recover", "healthy"), summary["scenario"]
 assert summary["throughput_per_second"] > 0, summary  # the simulator is sending traffic
 call("/api/scenario", {"profile": "healthy"}, "PUT")
-print("smoke test passed: scenario switching and summary work")
+call("/api/session", method="DELETE")
+assert status_of("/api/scenario", {"profile": "recover"}, "PUT") == 401
+print("smoke test passed: sign-in, scenario switching and summary work")
 PY

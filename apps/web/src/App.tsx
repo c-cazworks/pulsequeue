@@ -1,6 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import {
+  fetchSession,
+  HttpError,
   putScenario,
+  signIn,
+  signOut,
   type Alert,
   type DeliveryEvent,
   type EventFilter,
@@ -70,10 +74,74 @@ const SCENARIOS: { profile: Profile; label: string; hint: string }[] = [
   },
 ]
 
+function errorText(e: unknown, fallback: string): string {
+  return e instanceof Error ? e.message : fallback
+}
+
+function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await signIn(password)
+      setPassword('')
+      onSignedIn()
+    } catch (err) {
+      setError(errorText(err, 'sign-in failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="scenarios" onSubmit={(e) => void submit(e)} aria-label="Operator sign-in">
+      <label htmlFor="operator-password" className="muted">
+        Sign in to change the scenario
+      </label>
+      <input
+        id="operator-password"
+        type="password"
+        autoComplete="current-password"
+        placeholder="Operator password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        required
+      />
+      <button type="submit" disabled={busy || password === ''}>
+        {busy ? 'Signing in…' : 'Sign in'}
+      </button>
+      {error && (
+        <span role="alert">
+          <Status tone="critical">{error}</Status>
+        </span>
+      )}
+    </form>
+  )
+}
+
+type SessionState = 'loading' | 'signed-in' | 'signed-out'
+
 function ScenarioControls({ summary, onSwitched }: { summary: Summary; onSwitched: () => void }) {
+  const [session, setSession] = useState<SessionState>('loading')
   const [busy, setBusy] = useState<Profile | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { scenario } = summary
+
+  useEffect(() => {
+    if (!scenario.switchable) return
+    let live = true
+    fetchSession()
+      .then((s) => live && setSession(s.signed_in ? 'signed-in' : 'signed-out'))
+      .catch(() => live && setSession('signed-out'))
+    return () => {
+      live = false
+    }
+  }, [scenario.switchable])
 
   async function choose(profile: Profile) {
     setBusy(profile)
@@ -82,15 +150,31 @@ function ScenarioControls({ summary, onSwitched }: { summary: Summary; onSwitche
       await putScenario(profile)
       onSwitched()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'switching failed')
+      if (e instanceof HttpError && e.status === 401) {
+        setSession('signed-out') // expired or revoked; the form says what to do
+      } else {
+        setError(errorText(e, 'switching failed'))
+      }
     } finally {
       setBusy(null)
+    }
+  }
+
+  async function leave() {
+    setError(null)
+    try {
+      await signOut()
+      setSession('signed-out')
+    } catch (e) {
+      setError(errorText(e, 'sign-out failed'))
     }
   }
 
   if (!scenario.switchable) {
     return <p className="muted">Scenario switching is disabled on this deployment.</p>
   }
+  if (session === 'loading') return null
+  if (session === 'signed-out') return <SignIn onSignedIn={() => setSession('signed-in')} />
   return (
     <div className="scenarios" role="group" aria-label="Scenario">
       {SCENARIOS.map((s) => (
@@ -105,6 +189,9 @@ function ScenarioControls({ summary, onSwitched }: { summary: Summary; onSwitche
           {busy === s.profile ? 'Switching…' : s.label}
         </button>
       ))}
+      <button type="button" className="link" onClick={() => void leave()}>
+        Sign out
+      </button>
       {error && (
         <span role="alert">
           <Status tone="critical">{error}</Status>

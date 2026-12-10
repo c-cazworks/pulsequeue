@@ -74,12 +74,39 @@ export async function fetchSnapshot(filter: EventFilter, signal: AbortSignal): P
   return { summary, events }
 }
 
-export async function putScenario(profile: Profile): Promise<Scenario> {
-  const res = await fetch('/api/scenario', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ profile }),
-  })
-  if (!res.ok) throw new Error(`switching scenario returned ${res.status}`)
-  return (await res.json()) as Scenario
+export interface Session {
+  configured: boolean // false: sign-in is off on this deployment
+  signed_in: boolean
 }
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+// Same-origin requests carry the HttpOnly session cookie; the page never sees the token.
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const detail = await res
+      .json()
+      .then((b: { detail?: unknown }) => (typeof b.detail === 'string' ? b.detail : null))
+      .catch(() => null)
+    throw new HttpError(res.status, detail ?? `${path} returned ${res.status}`)
+  }
+  return (await res.json()) as T
+}
+
+export const fetchSession = () => send<Session>('/api/session', 'GET')
+export const signIn = (password: string) => send<Session>('/api/session', 'POST', { password })
+export const signOut = () => send<Session>('/api/session', 'DELETE')
+export const putScenario = (profile: Profile) =>
+  send<Scenario>('/api/scenario', 'PUT', { profile })

@@ -55,9 +55,29 @@ const event = {
   processed_at: null,
 }
 
-function stubApi(events: unknown[] = [event], overrides: object = {}) {
+function stubApi(
+  events: unknown[] = [event],
+  overrides: object = {},
+  { signedIn = true, password = 'operator-pass', switchStatus = 200 } = {},
+) {
+  let session = signedIn
   const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
-    if (init?.method === 'PUT') return Response.json(summary.scenario)
+    if (path === '/api/session') {
+      if (init?.method === 'POST') {
+        if (JSON.parse(String(init.body)).password !== password) {
+          return Response.json({ detail: 'wrong password' }, { status: 401 })
+        }
+        session = true
+      }
+      if (init?.method === 'DELETE') session = false
+      return Response.json({ configured: true, signed_in: session })
+    }
+    if (init?.method === 'PUT') {
+      if (!session || switchStatus === 401) {
+        return Response.json({ detail: 'sign in to change the scenario' }, { status: 401 })
+      }
+      return Response.json(summary.scenario)
+    }
     if (path === '/api/summary') return Response.json({ ...summary, ...overrides })
     return Response.json(events)
   })
@@ -115,6 +135,42 @@ test('hides the controls when switching is disabled', async () => {
   render(<App />)
   expect(await screen.findByText(/switching is disabled/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Recover' })).toBeNull()
+})
+
+test('asks the operator to sign in before switching', async () => {
+  const fetchMock = stubApi([event], {}, { signedIn: false })
+  render(<App />)
+  const password = await screen.findByLabelText('Sign in to change the scenario')
+  expect(screen.queryByRole('button', { name: 'Recover' })).toBeNull()
+
+  fireEvent.change(password, { target: { value: 'wrong-guess' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('wrong password')
+
+  fireEvent.change(password, { target: { value: 'operator-pass' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Recover' }))
+  await vi.waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/scenario',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ profile: 'recover' }) }),
+    ),
+  )
+})
+
+test('signs out', async () => {
+  stubApi()
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByLabelText('Sign in to change the scenario')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Recover' })).toBeNull()
+})
+
+test('returns to sign-in when the session has expired', async () => {
+  stubApi([event], {}, { switchStatus: 401 })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Recover' }))
+  expect(await screen.findByLabelText('Sign in to change the scenario')).toBeTruthy()
 })
 
 test('filters to errors and retries', async () => {

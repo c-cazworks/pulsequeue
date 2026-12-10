@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, field_validator
 
-from app import alerts, scenarios
+from app import alerts, auth, scenarios
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -100,6 +100,11 @@ def simulation_enabled() -> bool:
     return os.environ.get("SIMULATION_ENABLED", "true").lower() != "false"
 
 
+def switchable() -> bool:
+    """Switching needs both: the deployment allows it, and an operator can sign in."""
+    return simulation_enabled() and auth.configured_password() is not None
+
+
 class ScenarioOut(BaseModel):
     profile: str
     label: str
@@ -119,7 +124,7 @@ def scenario_out(row: Any) -> ScenarioOut:
         label=profile.label,
         rate_per_second=profile.rate_per_second,
         changed_at=row["changed_at"],
-        switchable=simulation_enabled(),
+        switchable=switchable(),
     )
 
 
@@ -131,8 +136,9 @@ async def get_scenario(request: Request) -> ScenarioOut:
 
 @router.put("/scenario")
 async def set_scenario(body: ScenarioIn, request: Request) -> ScenarioOut:
-    if not simulation_enabled():
+    if not switchable():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "scenario switching is disabled")
+    await auth.require_operator(request)
     row = await request.app.state.pool.fetchrow(
         "UPDATE scenario SET profile = $1, changed_at = now() RETURNING profile, changed_at",
         body.profile,

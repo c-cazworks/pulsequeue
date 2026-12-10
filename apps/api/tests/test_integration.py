@@ -28,6 +28,12 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def own_evaluator_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Advisory locks are database-wide: a running local stack's workers hold the real key."""
+    monkeypatch.setattr(alerts, "EVALUATOR_LOCK_KEY", uuid.uuid4().int % 2**62)
+
+
 @pytest.fixture
 async def pool(anyio_backend: str) -> AsyncIterator[asyncpg.Pool]:
     schema = f"test_{uuid.uuid4().hex}"
@@ -227,3 +233,72 @@ async def test_prune_keeps_recent_and_dead_lettered_events(pool: asyncpg.Pool) -
         await alerts.prune(conn)
     remaining = {r["event_type"] for r in await pool.fetch("SELECT event_type FROM events")}
     assert remaining == {"new", "dead"}
+
+
+async def test_prune_removes_expired_sessions(pool: asyncpg.Pool) -> None:
+    await pool.execute(
+        "INSERT INTO sessions (token_hash, expires_at) VALUES "
+        "('\x01', now() - interval '1 second'), ('\x02', now() + interval '1 hour')"
+    )
+    async with pool.acquire() as conn:
+        await alerts.prune(conn)
+    assert await pool.fetchval("SELECT count(*) FROM sessions") == 1
+
+
+@pytest.fixture
+async def app_pool(pool: asyncpg.Pool) -> AsyncIterator[asyncpg.Pool]:
+    """A pool logged in as a freshly granted app role, in the test's schema."""
+    role, password = f"app_{uuid.uuid4().hex[:12]}", uuid.uuid4().hex
+    schema = await pool.fetchval("SELECT current_schema()")
+    async with pool.acquire() as conn:
+        await apply_schema(conn, (role, password))
+        await apply_schema(conn, (role, password))  # idempotent: ALTER, revoke, grant again
+    try:
+        async with asyncpg.create_pool(
+            min_size=0,
+            max_size=2,
+            user=role,
+            password=password,
+            server_settings={"search_path": schema},
+        ) as limited:
+            yield limited
+    finally:
+        await pool.execute(f'DROP OWNED BY "{role}"')
+        await pool.execute(f'DROP ROLE "{role}"')
+
+
+async def test_app_role_can_run_the_api_and_worker(app_pool: asyncpg.Pool) -> None:
+    event_id = await add_event(app_pool)
+    assert await worker.process_one(app_pool, ok)
+    assert (await get_event(app_pool, event_id))["status"] == "processed"
+    async with app_pool.acquire() as conn:
+        await alerts.evaluate(conn)
+        await alerts.prune(conn)
+        await conn.execute("UPDATE scenario SET profile = 'recover'")
+        await conn.execute("INSERT INTO sessions (token_hash, expires_at) VALUES ('\x01', now())")
+        await conn.execute("DELETE FROM sessions")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DROP TABLE events",
+        "TRUNCATE events",
+        "ALTER TABLE events ADD COLUMN x int",
+        "CREATE TABLE extra (id int)",
+        "DELETE FROM scenario",
+        "UPDATE attempts SET ok = true",
+        "SELECT * FROM owner_only",
+    ],
+)
+async def test_app_role_is_limited(pool: asyncpg.Pool, app_pool: asyncpg.Pool, sql: str) -> None:
+    await pool.execute("CREATE TABLE owner_only (id int)")  # not in APP_PRIVILEGES
+    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        await app_pool.execute(sql)
+
+
+async def test_app_role_must_not_be_the_owner(pool: asyncpg.Pool) -> None:
+    owner = await pool.fetchval("SELECT current_user")
+    async with pool.acquire() as conn:
+        with pytest.raises(ValueError, match="differ"):
+            await apply_schema(conn, (owner, "a-long-enough-password"))

@@ -91,9 +91,18 @@ hop, so pods cannot borrow the node role.
 
 **The app reads the database password itself.** The API, worker and migration fetch it from
 Secrets Manager whenever they open a connection, so RDS's password rotation needs no restart and
-no Kubernetes Secret exists. Trade-off: an extra AWS call per new connection, and the app
-connects as the database master user (a limited user is a follow-up). TLS to RDS uses
-`verify-full` against Amazon's CA bundle baked into the image.
+no Kubernetes Secret exists. Trade-off: an extra AWS call per new connection, and on EKS the app
+still connects as the database master user. TLS to RDS uses `verify-full` against Amazon's CA
+bundle baked into the image.
+
+**Locally, the API and worker connect as a limited role.** The migration connects as the owner
+and creates `pulsequeue_app` with only the privileges in `APP_PRIVILEGES` (`app/migrate.py`):
+row reads and writes on the five tables, no DDL, no `TRUNCATE`, nothing else. A bug or an
+injection in the app cannot drop or alter the schema. The migration sends Postgres a SCRAM
+verifier it computes itself, so the plaintext password never reaches the server or its logs, and
+it revokes before granting, so removing a privilege in code removes it in the database.
+Trade-off: one more secret. On EKS this needs a second Secrets Manager secret and is not wired
+yet.
 
 **Images: GHCR from CI, copied to ECR at deploy.** CI holds no AWS credentials: it publishes images
 tagged with the commit SHA to GHCR, and only after a kind smoke test of those exact images passes.
@@ -114,9 +123,16 @@ where there is no Prometheus. Trade-off: the thresholds are defined twice, in
 `apps/api/app/alerts.py` and `deploy/observability/alerts.yml`. Both are tested, and a comment in
 each points to the other.
 
-**Anyone who can open the console can change the scenario.** On AWS that is only the allowlisted
-IPs. Set `simulator.allowSwitching=false` to make it read-only, or `simulator.enabled=false` to
-remove the traffic.
+**One operator password guards the scenario buttons.** Reading the console stays open; switching
+needs sign-in with `CONSOLE_PASSWORD`. A session is a random token in an HttpOnly, SameSite=Strict
+cookie, valid for 8 hours. Postgres stores only its SHA-256, so every API replica sees the same
+sessions and signing out revokes the session everywhere. Each API process allows 10 failed
+sign-ins a minute. Without a password of at least 12 characters, switching is off: the deployment
+fails closed. On EKS the chart reads the password from an optional Kubernetes Secret
+(`console.existingSecret`); nothing sets it on AWS yet, so the buttons are read-only there.
+Trade-offs: one shared password, so no per-person audit trail, and the cookie is not `Secure`
+because both deployments are plain HTTP. `simulator.allowSwitching=false` still disables switching
+outright, and `simulator.enabled=false` removes the traffic.
 
 **Observability is split by where it runs.** The app exposes Prometheus metrics and writes JSON
 logs. Locally, Prometheus and Grafana run in Docker Compose with unit-tested alert rules. On AWS,
@@ -137,8 +153,9 @@ first and stops if the ALB cannot be released, because an orphaned ALB would blo
 ## What is not here yet
 
 - TLS and a domain (needs a Route 53 zone and an ACM certificate).
-- A limited database user, and a schema migration tool for column changes.
+- The limited database user and the operator password on EKS (two Secrets Manager secrets).
+- A schema migration tool for column changes.
 - Remote Terraform state with locking; state is on one machine.
 - Queue-depth autoscaling for the worker (KEDA would fit). The backlog scenario is the test for it.
-- Authentication on the scenario switch.
+- Per-person sign-in (for example Cognito) instead of one shared operator password.
 - Load testing of HPA scale-up, and a rotation test of the database password.
