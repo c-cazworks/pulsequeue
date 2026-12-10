@@ -52,6 +52,32 @@ Alerts: `ApiSlow` (p95 above 500 ms, local); `pulsequeue-alb-slow` (average abov
    the nodes may be full: `kubectl get pods -A --field-selector=status.phase=Pending`. Two
    `t3.small` nodes fit 22 pods in total.
 
+## Console sign-in
+
+The scenario buttons need the operator password (`CONSOLE_PASSWORD`; locally it is in `.env`).
+
+| Symptom | Cause and fix |
+|---|---|
+| "Scenario switching is disabled on this deployment" | No password of at least 12 characters, or `simulator.allowSwitching=false`. Locally, set `CONSOLE_PASSWORD` and run `docker compose up -d api`. The API logs a warning if the password is too short |
+| "too many attempts; wait a minute" | 10 failed sign-ins in the last minute on that API process. Wait, then retry. Repeated bursts in the logs (`console sign-in failed`) mean someone is guessing |
+| Buttons turn back into the sign-in form | The 8-hour session expired, or it was revoked. Sign in again |
+
+To change the password, update it and restart the API. Existing sessions stay valid until they
+expire; to end them all now:
+
+```powershell
+docker compose exec db psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c "DELETE FROM sessions"
+```
+
+## Database role
+
+The API and worker connect as `pulsequeue_app`, which can read and write rows but not change
+the schema. A `permission denied` error in their logs after adding a table or a query means the
+grant is missing: add it to `APP_PRIVILEGES` in `apps/api/app/migrate.py`, then run
+`docker compose up -d` so the migration grants it. To change the role's password, change
+`APP_DB_PASSWORD` in `.env` and run `docker compose up -d`; the migration sets the new one before
+the API and worker restart.
+
 ## Is it a demo scenario?
 
 The console's badge shows the active scenario. Anything other than **HEALTHY** means the failures

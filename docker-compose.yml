@@ -3,12 +3,15 @@ name: pulsequeue
 x-api-image: &api-image
   image: pulsequeue-api:local
   build: ./apps/api
-  environment:
-    PGHOST: db
-    PGDATABASE: ${POSTGRES_DB:-pulsequeue}
-    PGUSER: ${POSTGRES_USER:-pulsequeue}
-    PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and set it}
   stop_grace_period: 30s
+
+# The API and worker connect as a limited role (DML on their tables only); only the migration
+# uses the owner. app/migrate.py creates the role and its grants.
+x-app-db: &app-db
+  PGHOST: db
+  PGDATABASE: ${POSTGRES_DB:-pulsequeue}
+  PGUSER: ${APP_DB_USER:-pulsequeue_app}
+  PGPASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env (see .env.example)}
 
 services:
   db:
@@ -31,12 +34,23 @@ services:
   migrate:
     <<: *api-image
     command: ["python", "-m", "app.migrate"]
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-pulsequeue}
+      PGUSER: ${POSTGRES_USER:-pulsequeue}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and set it}
+      APP_DB_USER: ${APP_DB_USER:-pulsequeue_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env (see .env.example)}
     depends_on:
       db:
         condition: service_healthy
 
   api:
     <<: *api-image
+    environment:
+      <<: *app-db
+      # Unset or under 12 characters: the console is read-only.
+      CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:-}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -56,6 +70,7 @@ services:
   worker:
     <<: *api-image
     command: ["python", "-m", "app.worker"]
+    environment: *app-db
     deploy:
       replicas: 2 # as on EKS; the scenarios are sized for two
     depends_on:

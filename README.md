@@ -13,7 +13,7 @@ Run commands in PowerShell from the repo root.
 First time only:
 
 ```powershell
-Copy-Item .env.example .env      # then set POSTGRES_PASSWORD in .env
+Copy-Item .env.example .env      # then set the three passwords in .env
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r apps/api/requirements-dev.txt
@@ -39,8 +39,8 @@ trade-offs: [docs/architecture.md](docs/architecture.md).
 
 #### The failure demo
 
-A simulator sends about 10 events a second as soon as the stack starts. Switch scenarios with the
-buttons at the top of the console:
+A simulator sends about 10 events a second as soon as the stack starts. Sign in at the top of the
+console with `CONSOLE_PASSWORD` from `.env`, then switch scenarios with the buttons:
 
 | Button | What breaks | What you see |
 |---|---|---|
@@ -105,7 +105,8 @@ make tf-init
    ```
 
    It prints the console's URL. Only the addresses in `api_allowed_cidrs` can open it. It is plain
-   HTTP, because TLS needs a domain. The simulator runs here too, so the failure demo works on EKS.
+   HTTP, because TLS needs a domain. The simulator sends healthy traffic here too, but the scenario
+   buttons are read-only on EKS until the operator password is wired to AWS.
 
 6. Monitoring: CloudWatch alarms watch the ALB and the database. To get them by email, set
    `alert_email` in `terraform.tfvars` before applying, then click the confirmation link AWS sends.

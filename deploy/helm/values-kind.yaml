@@ -6,3 +6,6 @@ image:
 database:
   host: postgres
   existingSecret: postgres
+
+console:
+  existingSecret: console # created by scripts/kind-smoke.sh

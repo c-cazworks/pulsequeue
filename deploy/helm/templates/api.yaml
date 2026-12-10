@@ -30,6 +30,11 @@ spec:
             {{- include "pq.databaseEnv" . | nindent 12 }}
             - name: SIMULATION_ENABLED
               value: {{ .Values.simulator.allowSwitching | quote }}
+            {{- with .Values.console.existingSecret }}
+            - name: CONSOLE_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ . }}, key: password }
+            {{- end }}
           ports:
             - { name: http, containerPort: 8000 }
           startupProbe:

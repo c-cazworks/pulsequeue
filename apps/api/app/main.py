@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app import auth
 from app.db import close_pool, create_pool
 from app.events import router as events_router
 from app.health import router as health_router
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    auth.warn_if_misconfigured()
+    app.state.login_failures = auth.FailureLimiter()
     app.state.pool = await create_pool()
     try:
         yield
@@ -29,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="PulseQueue API", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(events_router)
+app.include_router(auth.router)
 
 # Not user traffic: probes would turn a readiness failure into a fake 5xx spike.
 UNOBSERVED_ROUTES = {"/healthz", "/readyz", "/metrics"}

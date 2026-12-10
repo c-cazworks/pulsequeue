@@ -63,3 +63,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     resolved_at   timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS alerts_open_idx ON alerts (rule, key) WHERE resolved_at IS NULL;
+
+-- Operator sign-in for the scenario controls (app/auth.py). Only the token's SHA-256 is stored.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash bytea PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+);

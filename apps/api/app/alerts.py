@@ -240,6 +240,7 @@ PRUNE_SQL = [
     "DELETE FROM events WHERE status = 'processed' AND processed_at < now() - interval '1 hour'",
     "DELETE FROM events WHERE status = 'failed' AND processed_at < now() - interval '1 day'",
     "DELETE FROM alerts WHERE resolved_at < now() - interval '1 day'",
+    "DELETE FROM sessions WHERE expires_at < now()",
 ]
 
 
